@@ -19,6 +19,7 @@ import { BOORU_CACHE_CONTROL_POLICIES } from '../constants/cache-control-policie
 import { SENSITIVE_AUTH_PARAMS } from '../constants/sensitive-auth-params'
 import { ManagedCredentialPoolUnavailableError } from '../booru.service'
 import type { BooruHttpRequest } from '../interfaces/booru-http.interface'
+import { isUpstreamEdgeBlock } from '../utils/upstream-edge-block.util'
 
 interface HeaderResponse {
   header(name: string, value: string): void
@@ -83,6 +84,22 @@ export class BooruErrorsInterceptor implements NestInterceptor {
         }
 
         if (error instanceof HttpError) {
+          if (isUpstreamEdgeBlock(error, this.getRequestBaseEndpoint(context))) {
+            return throwError(
+              () =>
+                new HttpException(
+                  {
+                    statusCode: HttpStatus.BAD_GATEWAY,
+                    error: 'Bad Gateway',
+                    message: sanitizedMessage,
+                    upstreamStatusCode: HttpStatus.FORBIDDEN,
+                    reason: 'upstream_edge_block'
+                  },
+                  HttpStatus.BAD_GATEWAY
+                )
+            )
+          }
+
           // Check if this is an auth-related HTTP error
           if (this.isCredentialFailure(error)) {
             return throwError(() => new UnauthorizedException(undefined, sanitizedMessage))
@@ -209,8 +226,18 @@ export class BooruErrorsInterceptor implements NestInterceptor {
     return sanitizedUrl
   }
 
+  private getRequestBaseEndpoint(context: ExecutionContext): string | undefined {
+    const request = context.switchToHttp().getRequest<BooruHttpRequest | undefined>()
+
+    return request?.booruAuthContext?.baseEndpoint ?? request?.query?.baseEndpoint ?? request?.body?.baseEndpoint
+  }
+
   private checkForAuthFailure(error: unknown, context: ExecutionContext): void {
     if (!this.isCredentialFailure(error) && !this.isRateLimitError(error)) {
+      return
+    }
+
+    if (isUpstreamEdgeBlock(error, this.getRequestBaseEndpoint(context))) {
       return
     }
 
