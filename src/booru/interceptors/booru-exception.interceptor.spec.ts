@@ -97,6 +97,18 @@ class TestBooruErrorsController {
     )
   }
 
+  @Get('rule34-edge-block')
+  getRule34EdgeBlock() {
+    throw new HttpError({
+      message:
+        'request to https://api.rule34.xxx/index.php?page=dapi&tags=%3Cscript%3E&user_id=r34-user&api_key=r34-key failed, status: 403',
+      statusCode: 403,
+      url: 'https://api.rule34.xxx/index.php?page=dapi&tags=%3Cscript%3E&user_id=r34-user&api_key=r34-key',
+      headers: { server: 'cloudflare', 'content-type': 'text/html' },
+      failureKind: 'auth_forbidden'
+    })
+  }
+
   @Get('managed-auth-failure')
   getManagedAuthFailure(@Request() request: TestRequestWithAuthContext) {
     request.booruAuthContext = {
@@ -156,7 +168,8 @@ describe('BooruErrorsInterceptor', () => {
 
   beforeEach(async () => {
     process.env['BOORU_AUTH_CONFIG'] = JSON.stringify({
-      'www.gelbooru.com': [{ user: 'www-gel-user', password: 'www-gel-pass' }]
+      'www.gelbooru.com': [{ user: 'www-gel-user', password: 'www-gel-pass' }],
+      'rule34.xxx': [{ user: 'r34-user', password: 'r34-key' }]
     })
 
     const module: TestingModule = await Test.createTestingModule({
@@ -283,6 +296,29 @@ describe('BooruErrorsInterceptor', () => {
           credential.state === 'cooldown'
       )
     ).toBe(true)
+  })
+
+  it('should map a rule34.xxx edge 403 to 502 without disabling the credential', async () => {
+    const response = await request(app.getHttpServer()).get('/test-booru-errors/rule34-edge-block').query({
+      baseEndpoint: 'rule34.xxx',
+      auth_user: 'r34-user',
+      auth_pass: 'r34-key'
+    })
+    const body = JSON.stringify(response.body)
+
+    expect(response.status).toBe(502)
+    expect(response.body).toMatchObject({
+      statusCode: 502,
+      error: 'Bad Gateway',
+      upstreamStatusCode: 403,
+      reason: 'upstream_edge_block',
+      message: 'Upstream provider edge blocked this request (HTTP 403)'
+    })
+    expect(authManager.getDisabledCredentials()).toEqual([])
+    expect(authManager.getDomainStats('rule34.xxx').available).toBe(1)
+    expect(body).not.toContain('r34-user')
+    expect(body).not.toContain('r34-key')
+    expect(body).not.toContain('api.rule34.xxx')
   })
 
   it('should report auth failures when baseEndpoint protocol casing is uppercase', async () => {

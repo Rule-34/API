@@ -576,6 +576,85 @@ describe('BooruService', () => {
       )
     })
 
+    it('should keep the credential and stop failover when rule34.xxx answers with an edge 403', async () => {
+      mockAuthManager.getDomainStats.mockReturnValue({
+        domain: 'rule34.xxx',
+        total: 36,
+        available: 36,
+        disabled: 0,
+        cooldown: 0,
+        permanentDisabled: 0
+      })
+
+      const edgeBlock = new HttpError({
+        message: 'request to https://api.rule34.xxx/index.php?page=dapi&tags=%3Cscript%3E failed, status: 403',
+        statusCode: 403,
+        url: 'https://api.rule34.xxx/index.php?page=dapi&tags=%3Cscript%3E',
+        headers: { server: 'cloudflare', 'content-type': 'text/html' },
+        failureKind: 'auth_forbidden'
+      })
+      const queries = { ...baseQueries, baseEndpoint: 'rule34.xxx' } as booruQueriesDTO
+      const operation = jest.fn().mockRejectedValue(edgeBlock)
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+      await expect(service.executeWithAuthStrategy(mockParams, queries, operation)).rejects.toBe(edgeBlock)
+
+      expect(operation).toHaveBeenCalledTimes(1)
+      expect(mockAuthManager.reserveAvailableCredential).toHaveBeenCalledTimes(1)
+      expect(mockAuthManager.reportAuthFailure).not.toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    it('should treat a Cloudflare-mitigated 403 as an edge block for any domain', async () => {
+      mockAuthManager.getDomainStats.mockReturnValue({
+        domain: 'gelbooru.com',
+        total: 3,
+        available: 3,
+        disabled: 0,
+        cooldown: 0,
+        permanentDisabled: 0
+      })
+
+      const challenge = new HttpError({
+        message: 'request to https://gelbooru.com/index.php failed, status: 403',
+        statusCode: 403,
+        url: 'https://gelbooru.com/index.php',
+        headers: { 'cf-mitigated': 'challenge' },
+        failureKind: 'auth_forbidden'
+      })
+      const queries = { ...baseQueries } as booruQueriesDTO
+      const operation = jest.fn().mockRejectedValue(challenge)
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+      await expect(service.executeWithAuthStrategy(mockParams, queries, operation)).rejects.toBe(challenge)
+
+      expect(operation).toHaveBeenCalledTimes(1)
+      expect(mockAuthManager.reportAuthFailure).not.toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    it('should still report a plain gelbooru.com 403 as a credential failure', async () => {
+      const queries = { ...baseQueries } as booruQueriesDTO
+      const operation = jest.fn().mockImplementation(() => {
+        throw new HttpError({
+          message: 'request to https://gelbooru.com/index.php failed, status: 403',
+          statusCode: 403,
+          url: 'https://gelbooru.com/index.php',
+          failureKind: 'auth_forbidden'
+        })
+      })
+
+      await expect(service.executeWithAuthStrategy(mockParams, queries, operation)).rejects.toEqual(
+        expect.objectContaining<Partial<ManagedCredentialPoolUnavailableError>>({
+          name: 'ManagedCredentialPoolUnavailableError'
+        })
+      )
+
+      expect(mockAuthManager.reportAuthFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ user: 'managed_1', failureKind: 'auth_forbidden' })
+      )
+    })
+
     it('should not collapse attempted credentials when usernames or passwords contain colons', async () => {
       mockAuthManager.getDomainStats.mockReturnValue({
         domain: 'gelbooru.com',

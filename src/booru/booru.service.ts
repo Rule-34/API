@@ -22,6 +22,7 @@ import { BooruEndpointParamsDTO } from './dto/request-booru.dto'
 import type { AuthFailureEvent } from './interfaces/auth-manager.interface'
 import { BooruAuthManagerService } from './services/booru-auth-manager.service'
 import { SENSITIVE_AUTH_PARAMS } from './constants/sensitive-auth-params'
+import { extractHostname, isUpstreamEdgeBlock } from './utils/upstream-edge-block.util'
 
 export interface ResolvedAuthCredentials {
   auth?: { username: string; apiKey: string }
@@ -265,6 +266,14 @@ export class BooruService {
       try {
         return await operation(context.api, context.authResolution)
       } catch (error) {
+        if (isUpstreamEdgeBlock(error, queries.baseEndpoint)) {
+          // Request-scoped block: keep the credential and do not burn other keys on the same request.
+          console.warn(
+            `⛔ Upstream edge block (HTTP 403) for ${extractHostname(queries.baseEndpoint) ?? 'unknown host'}; managed credential kept`
+          )
+          throw error
+        }
+
         if (!this.isRetryableManagedCredentialFailure(error)) {
           throw error
         }
