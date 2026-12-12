@@ -311,12 +311,14 @@ describe('BooruErrorsInterceptor', () => {
       statusCode: 502,
       error: 'Bad Gateway',
       upstreamStatusCode: 403,
-      reason: 'upstream_edge_block'
+      reason: 'upstream_edge_block',
+      message: 'Upstream provider edge blocked this request (HTTP 403)'
     })
     expect(authManager.getDisabledCredentials()).toEqual([])
     expect(authManager.getDomainStats('rule34.xxx').available).toBe(1)
     expect(body).not.toContain('r34-user')
     expect(body).not.toContain('r34-key')
+    expect(body).not.toContain('api.rule34.xxx')
   })
 
   it('should report auth failures when baseEndpoint protocol casing is uppercase', async () => {

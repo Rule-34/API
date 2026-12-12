@@ -91,7 +91,8 @@ export class BooruErrorsInterceptor implements NestInterceptor {
                   {
                     statusCode: HttpStatus.BAD_GATEWAY,
                     error: 'Bad Gateway',
-                    message: sanitizedMessage,
+                    // Fixed text: the upstream message can carry a proxied URL whose nested query holds credentials.
+                    message: 'Upstream provider edge blocked this request (HTTP 403)',
                     upstreamStatusCode: HttpStatus.FORBIDDEN,
                     reason: 'upstream_edge_block'
                   },
