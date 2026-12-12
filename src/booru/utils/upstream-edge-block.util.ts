@@ -1,7 +1,7 @@
 import { HttpError } from '@alejandroakbal/universal-booru-wrapper'
 import { BOORU_FORBIDDEN_IS_EDGE_BLOCK_DOMAINS } from '../constants/booru-auth-provider-policies'
 
-function extractHostname(value: string | undefined): string | undefined {
+export function extractHostname(value: string | undefined): string | undefined {
   if (value === undefined || value === '') {
     return undefined
   }
