@@ -14,8 +14,8 @@ import {
 } from '../interfaces/auth-manager.interface'
 import { SENSITIVE_AUTH_PARAMS } from '../constants/sensitive-auth-params'
 import {
-  BOORU_AUTH_DOMAIN_ALIASES,
   BOORU_AUTH_RATE_LIMIT_DEFAULTS,
+  normalizeBooruDomain,
   RateLimitPolicy
 } from '../constants/booru-auth-provider-policies'
 import { createCredentialKey, parseCredentialKey } from './credential-key.util'
@@ -42,7 +42,6 @@ export class BooruAuthManagerService implements OnModuleInit {
   private readonly availabilityByDomain = new Map<string, number>()
   private authConfig: BooruAuthConfig = {}
   private readonly domainRateLimitDefaults: Record<string, RateLimitPolicy> = BOORU_AUTH_RATE_LIMIT_DEFAULTS
-  private readonly domainAliases: Record<string, string> = BOORU_AUTH_DOMAIN_ALIASES
   private readonly sensitiveParams = new Set<string>(SENSITIVE_AUTH_PARAMS)
 
   constructor(@Inject(ConfigService) private readonly configService: Pick<ConfigService, 'get'>) {}
@@ -546,22 +545,7 @@ export class BooruAuthManagerService implements OnModuleInit {
   }
 
   private normalizeDomain(domain: string): string {
-    const extractedDomain = this.extractDomainFromUrl(domain)
-    return this.domainAliases[extractedDomain] ?? extractedDomain
-  }
-
-  private extractDomainFromUrl(url: string): string {
-    try {
-      const hasProtocol = /^https?:\/\//i.test(url)
-      const normalizedUrl = hasProtocol ? url : `https://${url}`
-      const urlObj = new URL(normalizedUrl)
-      return urlObj.hostname.toLowerCase()
-    } catch {
-      const [urlWithoutQuery = ''] = url.replace(/^(https?:\/\/)?/i, '').split(/[?#]/)
-      const [domain = ''] = urlWithoutQuery.split('/')
-
-      return domain.toLowerCase()
-    }
+    return normalizeBooruDomain(domain)
   }
 
   private sanitizeErrorMessage(message: string): string {

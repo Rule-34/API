@@ -238,10 +238,6 @@ export class BooruErrorsInterceptor implements NestInterceptor {
       return
     }
 
-    if (isUpstreamEdgeBlock(error, this.getRequestBaseEndpoint(context))) {
-      return
-    }
-
     const request = context.switchToHttp().getRequest<BooruHttpRequest>()
 
     if (request.booruAuthContext?.source) {
