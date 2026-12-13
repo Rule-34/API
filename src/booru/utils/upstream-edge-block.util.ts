@@ -1,18 +1,5 @@
 import { HttpError } from '@alejandroakbal/universal-booru-wrapper'
-import { BOORU_FORBIDDEN_IS_EDGE_BLOCK_DOMAINS } from '../constants/booru-auth-provider-policies'
-
-export function extractHostname(value: string | undefined): string | undefined {
-  if (value === undefined || value === '') {
-    return undefined
-  }
-
-  try {
-    const normalizedUrl = /^https?:\/\//i.test(value) ? value : `https://${value}`
-    return new URL(normalizedUrl).hostname.toLowerCase()
-  } catch {
-    return undefined
-  }
-}
+import { BOORU_AUTH_PROVIDER_POLICIES, normalizeBooruDomain } from '../constants/booru-auth-provider-policies'
 
 /**
  * True when an upstream 403 was produced by the provider's CDN/WAF rather than by its API.
@@ -30,7 +17,11 @@ export function isUpstreamEdgeBlock(error: unknown, baseEndpoint?: string): erro
     return true
   }
 
-  return [extractHostname(error.url), extractHostname(baseEndpoint)].some(
-    (hostname) => hostname !== undefined && BOORU_FORBIDDEN_IS_EDGE_BLOCK_DOMAINS.has(hostname)
+  const domains = [error.url, baseEndpoint]
+    .filter((value): value is string => value !== undefined && value !== '')
+    .map((value) => normalizeBooruDomain(value))
+
+  return BOORU_AUTH_PROVIDER_POLICIES.some(
+    (policy) => policy.forbiddenIsEdgeBlock === true && domains.includes(policy.canonicalDomain)
   )
 }

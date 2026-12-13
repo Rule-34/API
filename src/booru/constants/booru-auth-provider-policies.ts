@@ -17,11 +17,14 @@ export interface BooruAuthProviderPolicy {
 export const BOORU_AUTH_PROVIDER_POLICIES: BooruAuthProviderPolicy[] = [
   {
     canonicalDomain: 'gelbooru.com',
-    rateLimit: { requests: 10, windowSeconds: 1 }
+    rateLimit: { requests: 10, windowSeconds: 1 },
+    // A wrong or missing api_key gets HTTP 401; a 403 is a blocked smart-proxy exit or CDN page.
+    forbiddenIsEdgeBlock: true
   },
   {
     canonicalDomain: 'www.gelbooru.com',
-    rateLimit: { requests: 10, windowSeconds: 1 }
+    rateLimit: { requests: 10, windowSeconds: 1 },
+    forbiddenIsEdgeBlock: true
   },
   {
     canonicalDomain: 'rule34.xxx',
@@ -56,9 +59,18 @@ export const BOORU_AUTH_RATE_LIMIT_DEFAULTS = BOORU_AUTH_PROVIDER_POLICIES.reduc
   {}
 )
 
-export const BOORU_FORBIDDEN_IS_EDGE_BLOCK_DOMAINS: ReadonlySet<string> = new Set(
-  BOORU_AUTH_PROVIDER_POLICIES.filter((policy) => policy.forbiddenIsEdgeBlock === true).flatMap((policy) => [
-    policy.canonicalDomain,
-    ...(policy.aliases ?? [])
-  ])
-)
+/** Hostname of a URL or bare domain, lowercased, with provider aliases mapped to their canonical domain. */
+export function normalizeBooruDomain(value: string): string {
+  let hostname: string
+
+  try {
+    hostname = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`).hostname.toLowerCase()
+  } catch {
+    const [urlWithoutQuery = ''] = value.replace(/^(https?:\/\/)?/i, '').split(/[?#]/)
+    const [domain = ''] = urlWithoutQuery.split('/')
+
+    hostname = domain.toLowerCase()
+  }
+
+  return BOORU_AUTH_DOMAIN_ALIASES[hostname] ?? hostname
+}
