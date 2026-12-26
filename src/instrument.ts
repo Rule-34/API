@@ -32,8 +32,9 @@ if (otelEndpoint !== undefined && otelEndpoint !== '') {
     ...(headers !== undefined ? { headers } : {})
   })
 
+  const otelServiceName = process.env['OTEL_SERVICE_NAME']
   const sdk = new NodeSDK({
-    serviceName: process.env['OTEL_SERVICE_NAME'] ?? 'api.r34.app',
+    serviceName: otelServiceName !== undefined && otelServiceName !== '' ? otelServiceName : 'api.r34.app',
     traceExporter,
     instrumentations: [getNodeAutoInstrumentations()]
   })
