@@ -17,7 +17,7 @@ Sentry.init({
 })
 
 // Query strings (visitor searches, API keys) and logins inside addresses
-const PRIVATE_URL_PARTS = /\?\S*|(?<=\/\/)[^\s/@]*@/g
+const PRIVATE_URL_PARTS = /\?\S*|(?<=\/\/)[^\s/?#]*@/g
 
 // Who sent an incoming request. On outgoing spans the same names describe the server that we call, so they stay there.
 const VISITOR_ATTRIBUTES = new Set([

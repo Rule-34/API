@@ -6,7 +6,8 @@ import type { AddressInfo } from 'net'
 // The script goes through stdin, so that its fake values are not part of the traced process arguments.
 function runTraced(script: string, env: Record<string, string>): Promise<string> {
   const child = spawn(process.execPath, ['-r', 'ts-node/register/transpile-only', '-'], {
-    env: { PATH: process.env['PATH'], ...env }
+    // The developer's .env must not change what is tested
+    env: { PATH: process.env['PATH'], DOTENV_CONFIG_PATH: '/dev/null', DOTENV_CONFIG_QUIET: 'true', ...env }
   })
   let output = ''
   child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()))
@@ -34,7 +35,7 @@ const app = http.createServer(async (req, res) => {
   await fetch(address).then((r) => r.text()).catch(() => {})
 
   const span = trace.getTracer('test').startSpan('GET ' + address)
-  span.recordException(new Error('failed: ' + address.replace('//', '//user:FAKEPASS@')))
+  span.recordException(new Error('failed: ' + address.replace('//', '//user:FAKE@PASS@')))
   span.setStatus({ code: 2, message: address })
   span.end()
   res.end('ok')
@@ -94,14 +95,18 @@ describe('request tracing', () => {
       collector.listen(0, resolve)
     })
 
-    const status = await runTraced(REQUEST_WITH_OUTGOING_FETCH, {
-      ...env,
-      OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${(collector.address() as AddressInfo).port}/`,
-      OTEL_EXPORTER_OTLP_HEADERS: 'x-collector-auth=Basic abc=',
-      OTEL_TRACES_SAMPLER: 'always_on',
-      OTEL_BSP_SCHEDULE_DELAY: '100'
-    })
-    collector.close()
+    let status: string
+    try {
+      status = await runTraced(REQUEST_WITH_OUTGOING_FETCH, {
+        ...env,
+        OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${(collector.address() as AddressInfo).port}/`,
+        OTEL_EXPORTER_OTLP_HEADERS: 'x-collector-auth=Basic abc=',
+        OTEL_TRACES_SAMPLER: 'always_on',
+        OTEL_BSP_SCHEDULE_DELAY: '100'
+      })
+    } finally {
+      collector.close()
+    }
 
     const exported = bodies.join()
     const spans = bodies.flatMap((body) =>
@@ -125,7 +130,7 @@ describe('request tracing', () => {
     expect(exported).toContain('/incoming')
     expect(exported).toContain('/upstream')
     expect(exported).toContain('exception.message')
-    expect(exported).not.toMatch(/FAKE|203\.0\.113\.77|api_key|url\.query|instrumentation-(net|dns|fs)/)
+    expect(exported).not.toMatch(/FAKE|PASS|203\.0\.113\.77|api_key|url\.query|instrumentation-(net|dns|fs)/)
   })
 
   // Counts the recorded ones of 10000 new traces, and of 2000 requests whose caller says that it sampled them.
