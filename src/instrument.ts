@@ -5,35 +5,56 @@ import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentation
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
 
 const sentryEnabled = ['1', 'true'].includes((process.env['SENTRY_ENABLED'] ?? '').toLowerCase())
+const otelEnabled = (process.env['OTEL_EXPORTER_OTLP_ENDPOINT'] ?? '') !== ''
 
 Sentry.init({
   enabled: sentryEnabled,
   dsn: process.env['SENTRY_DSN'],
-  transportOptions: { keepAlive: true }
+  transportOptions: { keepAlive: true },
+  // Sentry otherwise registers its own tracer first, and no span reaches the OTLP exporter
+  skipOpenTelemetrySetup: otelEnabled
 })
 
-const otelEndpoint = process.env['OTEL_EXPORTER_OTLP_ENDPOINT']
-if (otelEndpoint) {
-  const headers = process.env['OTEL_EXPORTER_OTLP_HEADERS']
-    ? Object.fromEntries(
-        process.env['OTEL_EXPORTER_OTLP_HEADERS']
-          .split(',')
-          .map((h) => {
-            const idx = h.indexOf('=')
-            return idx !== -1 ? [h.slice(0, idx).trim(), h.slice(idx + 1).trim()] : [h.trim(), '']
-          })
-          .filter(([k, v]) => k && v)
-      )
-    : undefined
+// Query strings (visitor searches, API keys) and logins inside addresses
+const PRIVATE_URL_PARTS = /\?\S*|(?<=\/\/)[^\s/@]*@/g
 
-  const traceExporter = new OTLPTraceExporter({
-    url: `${otelEndpoint.replace(/\/+$/, '')}/v1/traces`,
-    headers
-  })
+function redact(target: object): void {
+  const record = target as Record<string, unknown>
+  delete record['url.query']
+
+  for (const [key, value] of Object.entries(record)) {
+    if (typeof value === 'string') record[key] = value.replace(PRIVATE_URL_PARTS, '')
+    else if (typeof value === 'object' && value !== null) redact(value)
+  }
+}
+
+// Every span passes through here, whichever library created it
+class RedactingTraceExporter extends OTLPTraceExporter {
+  override export(...[spans, done]: Parameters<OTLPTraceExporter['export']>): void {
+    for (const span of spans) {
+      Object.assign(span, { name: span.name.replace(PRIVATE_URL_PARTS, '') })
+      redact([span.attributes, span.status, span.events, span.links])
+    }
+
+    super.export(spans, done)
+  }
+}
+
+if (otelEnabled) {
+  // The SDK reads these itself, only the defaults are ours. An empty value counts as unset, as it does for the SDK.
+  const defaults = {
+    OTEL_SERVICE_NAME: 'api.r34.app',
+    OTEL_TRACES_SAMPLER: 'parentbased_traceidratio',
+    OTEL_TRACES_SAMPLER_ARG: '0.01',
+    OTEL_NODE_ENABLED_INSTRUMENTATIONS: 'http,undici,nestjs-core'
+  }
+  for (const [name, value] of Object.entries(defaults)) {
+    if ((process.env[name] ?? '') === '') process.env[name] = value
+  }
 
   const sdk = new NodeSDK({
-    serviceName: process.env['OTEL_SERVICE_NAME'] || 'api.r34.app',
-    traceExporter,
+    contextManager: new Sentry.SentryContextManager(),
+    traceExporter: new RedactingTraceExporter(),
     instrumentations: [getNodeAutoInstrumentations()]
   })
 
