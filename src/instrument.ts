@@ -12,6 +12,8 @@ Sentry.init({
   enabled: sentryEnabled,
   dsn: process.env['SENTRY_DSN'],
   transportOptions: { keepAlive: true },
+  // We only call third-party sites, which have no use for our trace headers
+  tracePropagationTargets: [],
   // Sentry otherwise registers its own tracer first, and no span reaches the OTLP exporter
   skipOpenTelemetrySetup: otelEnabled
 })

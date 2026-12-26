@@ -29,8 +29,10 @@ const net = require('net')
 const { trace } = require('@opentelemetry/api')
 
 const upstream = http.createServer((req, res) => res.end())
+let upstreamPort
 const app = http.createServer(async (req, res) => {
-  const target = process.env.UPSTREAM || 'http://127.0.0.1:' + upstream.address().port
+  const target = 'http://127.0.0.1:' + upstreamPort
+  if (process.env.UPSTREAM_DOWN) await new Promise((resolve) => upstream.close(resolve))
   const address = target + '/upstream?api_key=FAKEKEY&tags=FAKETERM'
   await fetch(address).then((r) => r.text()).catch(() => {})
 
@@ -43,6 +45,7 @@ const app = http.createServer(async (req, res) => {
 
 // The request goes over a plain socket, so that only the server side of it is traced
 upstream.listen(0, () => app.listen(0, () => {
+  upstreamPort = upstream.address().port
   const socket = net.connect(app.address().port, '127.0.0.1')
   socket.once('data', (data) => {
     process.stdout.write(data.toString().split(' ')[1])
@@ -72,13 +75,14 @@ interface TraceExport {
 }
 
 const OTLP_SERVER = 2
+const OTLP_CLIENT = 3
 
 describe('request tracing', () => {
   jest.setTimeout(30_000)
 
   it.each([
     ['succeeds', { SENTRY_ENABLED: 'false' }],
-    ['fails', { SENTRY_ENABLED: 'true', UPSTREAM: 'http://127.0.0.1:1' }]
+    ['fails', { SENTRY_ENABLED: 'true', UPSTREAM_DOWN: 'true' }]
   ])('exports spans without private values when the outgoing call %s', async (_, env) => {
     const bodies: string[] = []
     let request = ''
@@ -115,7 +119,7 @@ describe('request tracing', () => {
       )
     )
     const incoming = spans.filter((span) => span.kind === OTLP_SERVER && JSON.stringify(span).includes('/incoming'))
-    const outgoing = spans.filter((span) => span.kind !== OTLP_SERVER && JSON.stringify(span).includes('/upstream'))
+    const outgoing = spans.filter((span) => span.kind === OTLP_CLIENT && JSON.stringify(span).includes('/upstream'))
 
     expect(status).toBe('200')
     expect(incoming).toHaveLength(1)
@@ -124,7 +128,7 @@ describe('request tracing', () => {
     )
     // The caller's trace is ignored, and the spans of one request still share one trace
     expect(incoming[0]?.traceId).not.toBe('a'.repeat(32))
-    expect(outgoing.map((span) => span.traceId)).toContain(incoming[0]?.traceId)
+    expect(outgoing.map((span) => span.traceId)).toEqual([incoming[0]?.traceId])
     expect(request).toBe('/v1/traces Basic abc=')
     expect(exported).toContain('api.r34.app')
     expect(exported).toContain('/incoming')
@@ -187,5 +191,38 @@ app.listen(0, () => {
     expect(requests).toBeGreaterThanOrEqual(Number(requestRange[0]))
     expect(requests).toBeLessThanOrEqual(Number(requestRange[1]))
     expect(split).toBe(0)
+  })
+
+  // Prints the trace headers that the called server receives from a fetch and from an http request
+  const SENT_TRACE_HEADERS = `
+const http = require('http')
+const received = []
+const upstream = http.createServer((req, res) => {
+  received.push(Object.keys(req.headers).filter((name) => ['sentry-trace', 'baggage', 'traceparent'].includes(name)))
+  res.end()
+})
+const app = http.createServer(async (req, res) => {
+  const url = 'http://127.0.0.1:' + upstream.address().port
+  await fetch(url).then((r) => r.text())
+  http.get(url, (r) => r.resume().on('end', () => process.stdout.write(JSON.stringify(received), () => process.exit(0))))
+})
+
+upstream.listen(0, () => app.listen(0, () => {
+  const socket = require('net').connect(app.address().port, '127.0.0.1')
+  socket.write('GET / HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n')
+}))
+`
+
+  it.each([
+    ['without an OTLP endpoint', {}],
+    ['with an OTLP endpoint', { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:1' }]
+  ])('sends no trace headers to called servers, %s', async (_, env) => {
+    const output = await runTraced(SENT_TRACE_HEADERS, {
+      ...env,
+      SENTRY_ENABLED: 'true',
+      SENTRY_DSN: 'http://key@127.0.0.1:1/1'
+    })
+
+    expect(JSON.parse(output)).toEqual([[], []])
   })
 })
