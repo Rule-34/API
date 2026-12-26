@@ -24,6 +24,7 @@ function runTraced(script: string, env: Record<string, string>): Promise<string>
 // Sends one request to a server that calls `upstream`, then waits for the span batch to be sent
 const REQUEST_WITH_OUTGOING_FETCH = `
 const http = require('http')
+const net = require('net')
 const { trace } = require('@opentelemetry/api')
 
 const upstream = http.createServer((req, res) => res.end())
@@ -39,16 +40,37 @@ const app = http.createServer(async (req, res) => {
   res.end('ok')
 })
 
+// The request goes over a plain socket, so that only the server side of it is traced
 upstream.listen(0, () => app.listen(0, () => {
-  const url = 'http://127.0.0.1:' + app.address().port + '/incoming?api_key=FAKEKEY&tags=FAKETERM'
-  http.get(url, { headers: { authorization: 'Bearer FAKETOKEN' } }, (res) => {
-    res.resume().on('end', () => {
-      process.stdout.write(String(res.statusCode))
-      setTimeout(() => process.exit(0), 1000)
-    })
+  const socket = net.connect(app.address().port, '127.0.0.1')
+  socket.once('data', (data) => {
+    process.stdout.write(data.toString().split(' ')[1])
+    setTimeout(() => process.exit(0), 1000)
   })
+  socket.write([
+    'GET /incoming?api_key=FAKEKEY&tags=FAKETERM HTTP/1.1',
+    'Host: localhost',
+    'Authorization: Bearer FAKETOKEN',
+    'User-Agent: FAKEAGENT',
+    'X-Forwarded-For: 203.0.113.77',
+    'traceparent: 00-' + 'a'.repeat(32) + '-' + 'b'.repeat(16) + '-01',
+    'sentry-trace: ' + 'a'.repeat(32) + '-' + 'b'.repeat(16) + '-1',
+    '', ''
+  ].join('\\r\\n'))
 }))
 `
+
+interface ExportedSpan {
+  traceId: string
+  kind: number
+  attributes: { key: string; value: { stringValue?: string } }[]
+}
+
+interface TraceExport {
+  resourceSpans: { scopeSpans: { spans: ExportedSpan[] }[] }[]
+}
+
+const OTLP_SERVER = 2
 
 describe('request tracing', () => {
   jest.setTimeout(30_000)
@@ -57,12 +79,14 @@ describe('request tracing', () => {
     ['succeeds', { SENTRY_ENABLED: 'false' }],
     ['fails', { SENTRY_ENABLED: 'true', UPSTREAM: 'http://127.0.0.1:1' }]
   ])('exports spans without private values when the outgoing call %s', async (_, env) => {
-    let exported = ''
+    const bodies: string[] = []
     let request = ''
     const collector = createServer((req, res) => {
       request = `${String(req.url)} ${String(req.headers['x-collector-auth'])}`
-      req.on('data', (chunk: Buffer) => (exported += chunk.toString()))
+      let body = ''
+      req.on('data', (chunk: Buffer) => (body += chunk.toString()))
       req.on('end', () => {
+        bodies.push(body)
         res.end()
       })
     })
@@ -79,39 +103,84 @@ describe('request tracing', () => {
     })
     collector.close()
 
+    const exported = bodies.join()
+    const spans = bodies.flatMap((body) =>
+      (JSON.parse(body) as TraceExport).resourceSpans.flatMap((resource) =>
+        resource.scopeSpans.flatMap((scope) => scope.spans)
+      )
+    )
+    const incoming = spans.filter((span) => span.kind === OTLP_SERVER && JSON.stringify(span).includes('/incoming'))
+    const outgoing = spans.filter((span) => span.kind !== OTLP_SERVER && JSON.stringify(span).includes('/upstream'))
+
     expect(status).toBe('200')
+    expect(incoming).toHaveLength(1)
+    expect(incoming[0]?.attributes.map(({ key }) => key)).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/client|peer\.(address|ip)|user_agent/)])
+    )
+    // The caller's trace is ignored, and the spans of one request still share one trace
+    expect(incoming[0]?.traceId).not.toBe('a'.repeat(32))
+    expect(outgoing.map((span) => span.traceId)).toContain(incoming[0]?.traceId)
     expect(request).toBe('/v1/traces Basic abc=')
     expect(exported).toContain('api.r34.app')
     expect(exported).toContain('/incoming')
     expect(exported).toContain('/upstream')
     expect(exported).toContain('exception.message')
-    expect(exported).not.toMatch(/FAKE|api_key|url\.query|instrumentation-(net|dns|fs)/)
+    expect(exported).not.toMatch(/FAKE|203\.0\.113\.77|api_key|url\.query|instrumentation-(net|dns|fs)/)
   })
 
-  // Counts how many of 10000 new traces are recorded, and whether a trace sampled by the caller is
+  // Counts the recorded ones of 10000 new traces, and of 2000 requests whose caller says that it sampled them.
+  // The requests go over a plain socket, which adds no trace headers of its own.
   const COUNT_SAMPLED = `
-const { trace, context, ROOT_CONTEXT } = require('@opentelemetry/api')
+const http = require('http')
+const net = require('net')
+const { trace } = require('@opentelemetry/api')
 const tracer = trace.getTracer('test')
+
 let roots = 0
 for (let i = 0; i < 10000; i++) roots += tracer.startSpan('root').isRecording()
-const parent = { traceId: '1'.repeat(32), spanId: '1'.repeat(16), traceFlags: 1, isRemote: true }
-const child = tracer.startSpan('child', {}, trace.setSpanContext(ROOT_CONTEXT, parent)).isRecording()
-process.stdout.write(JSON.stringify({ roots, child }), () => process.exit(0))
+
+let received = 0, requests = 0, split = 0
+const app = http.createServer((req, res) => {
+  const incoming = trace.getActiveSpan()
+  const inner = tracer.startSpan('inner')
+  if (inner.isRecording() !== incoming.isRecording()) split++
+  if (inner.spanContext().traceId !== incoming.spanContext().traceId) split++
+  requests += incoming.isRecording()
+  res.end()
+  if (++received === 2000) process.stdout.write(JSON.stringify({ roots, requests, split }), () => process.exit(0))
+})
+
+app.listen(0, () => {
+  const socket = net.connect(app.address().port, '127.0.0.1')
+  socket.resume()
+  for (let i = 1; i <= 2000; i++) {
+    const traceId = i.toString(16).padStart(32, 'f')
+    socket.write('GET / HTTP/1.1\\r\\nHost: localhost\\r\\ntraceparent: 00-' + traceId + '-' + 'b'.repeat(16) + '-01\\r\\n\\r\\n')
+  }
+})
 `
 
   it.each([
-    ['1% by default', {}, 50, 200, true],
-    ['the ratio argument', { OTEL_TRACES_SAMPLER_ARG: '0.5' }, 4500, 5500, true],
-    ['the sampler variable', { OTEL_TRACES_SAMPLER: 'always_off' }, 0, 0, false]
-  ])('samples by %s', async (_, env, min, max, followsParent) => {
+    ['1% by default, also for sampled callers', {}, [50, 200], [1, 80]],
+    ['the ratio argument', { OTEL_TRACES_SAMPLER_ARG: '0.5' }, [4500, 5500], [800, 1200]],
+    ['the sampler variable', { OTEL_TRACES_SAMPLER: 'always_off' }, [0, 0], [0, 0]],
+    [
+      'the caller, when the propagator variable asks for it',
+      { OTEL_PROPAGATORS: 'tracecontext' },
+      [50, 200],
+      [2000, 2000]
+    ]
+  ])('samples by %s', async (_, env, rootRange, requestRange) => {
     const output = await runTraced(COUNT_SAMPLED, {
       ...env,
       OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:1'
     })
-    const { roots, child } = JSON.parse(output) as { roots: number; child: boolean }
+    const { roots, requests, split } = JSON.parse(output) as { roots: number; requests: number; split: number }
 
-    expect(roots).toBeGreaterThanOrEqual(min)
-    expect(roots).toBeLessThanOrEqual(max)
-    expect(child).toBe(followsParent)
+    expect(roots).toBeGreaterThanOrEqual(Number(rootRange[0]))
+    expect(roots).toBeLessThanOrEqual(Number(rootRange[1]))
+    expect(requests).toBeGreaterThanOrEqual(Number(requestRange[0]))
+    expect(requests).toBeLessThanOrEqual(Number(requestRange[1]))
+    expect(split).toBe(0)
   })
 })
