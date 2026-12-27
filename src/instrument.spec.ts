@@ -112,8 +112,13 @@ it('sends crash reports without cookies or login fields', async () => {
       BOORU_FORWARD_PROXY_CONFIG: JSON.stringify({ 'images.example.com': `http://127.0.0.1:${port}` })
     },
     stdio: ['ignore', 'ignore', 'inherit'],
-    // The app never exits by itself, so stop it even when the report never arrives
+    // Bounds every wait below: the app never exits by itself
     timeout: 50_000
+  })
+  child.on('exit', () => {
+    receive('')
+    server.closeAllConnections()
+    server.close()
   })
 
   // The image site answers with an empty object, which crashes the request after the outgoing call
@@ -128,7 +133,7 @@ it('sends crash reports without cookies or login fields', async () => {
     limit: '7'
   })
   let response: Response | undefined
-  while (!response) {
+  while (!response && child.exitCode === null && child.signalCode === null) {
     response = await fetch(`http://127.0.0.1:${appPort}/booru/danbooru2/posts?${query.toString()}`, {
       headers: { Cookie: 'session=SECRET9; theme=SECRET10' }
     }).catch(async () => {
@@ -139,10 +144,8 @@ it('sends crash reports without cookies or login fields', async () => {
   }
   const report = await reported
   child.kill()
-  server.closeAllConnections()
-  server.close()
 
-  expect(response.status).toBe(500)
+  expect(response?.status).toBe(500)
   expect(calls.join()).toContain('SECRET1')
   expect(report).not.toContain('SECRET')
   for (const kept of ['FAKETAG', 'limit=7', 'baseEndpoint=images.example.com', '"type":"Error"', '"frames"']) {
