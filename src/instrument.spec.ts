@@ -1,5 +1,6 @@
 import { spawn } from 'child_process'
-import { createServer } from 'http'
+import { once } from 'events'
+import { createServer, get, type IncomingMessage } from 'http'
 import { connect, type AddressInfo } from 'net'
 import { setTimeout } from 'timers/promises'
 import { gunzipSync } from 'zlib'
@@ -125,27 +126,32 @@ it('sends crash reports without cookies or login fields', async () => {
   const query = new URLSearchParams({
     baseEndpoint: 'images.example.com',
     httpScheme: 'http',
-    postsEndpoint: '/posts.json?user_id=SECRET1&login=SECRET2&pass_hash=SECRET3&password_hash=SECRET4&api_key=SECRET5',
+    postsEndpoint:
+      '/posts.json?user_id=SECRET1&login=SECRET2&pass_hash=SECRET3&password_hash=SECRET4&api_key=SECRET5#SECRET11',
     auth_user: 'SECRET6',
     // An encoded "&" is part of the password, so the text after it must go too
     auth_pass: 'SECRET7&SECRET8',
     tags: 'FAKETAG',
     limit: '7'
   })
-  let response: Response | undefined
+  // Not fetch, which would cut the address at "#". Some clients send it as it is, and the app reads it as text
+  const path = `/booru/danbooru2/posts?${query.toString()}`.replace('SECRET8', 'SECRET8#SECRET12')
+  const headers = { Cookie: 'session=SECRET9; theme=SECRET10' }
+  let response: IncomingMessage | undefined
   while (!response && child.exitCode === null && child.signalCode === null) {
-    response = await fetch(`http://127.0.0.1:${appPort}/booru/danbooru2/posts?${query.toString()}`, {
-      headers: { Cookie: 'session=SECRET9; theme=SECRET10' }
-    }).catch(async () => {
-      // Refused until the app listens
-      await setTimeout(200)
-      return undefined
-    })
+    response = await once(get({ host: '127.0.0.1', port: appPort, path, headers }), 'response').then(
+      ([received]) => (received as IncomingMessage).resume(),
+      async () => {
+        // Refused until the app listens
+        await setTimeout(200)
+        return undefined
+      }
+    )
   }
   const report = await reported
   child.kill()
 
-  expect(response?.status).toBe(500)
+  expect(response?.statusCode).toBe(500)
   expect(calls.join()).toContain('SECRET1')
   expect(report).not.toContain('SECRET')
   for (const kept of ['FAKETAG', 'limit=7', 'baseEndpoint=images.example.com', '"type":"Error"', '"frames"']) {

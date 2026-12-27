@@ -7,9 +7,9 @@ import { SENSITIVE_AUTH_PARAMS } from './booru/constants/sensitive-auth-params'
 
 const sentryEnabled = ['1', 'true'].includes((process.env['SENTRY_ENABLED'] ?? '').toLowerCase())
 
-// name=value, also percent-encoded inside a nested URL. Only there does %26 end the value: elsewhere it is part of it
+// name=value, also percent-encoded inside a nested URL. Only there does %26 end the value. Fastify reads "#" as part of it
 const loginValue = new RegExp(
-  `(?<=^|[^a-z0-9_]|%3F|%26)(${SENSITIVE_AUTH_PARAMS.join('|')})(?:(=)[^&#\\s]*|(%3D)(?:(?!%26|%23)[^&#\\s])*)`,
+  `(?<=^|[^a-z0-9_]|%3F|%26)(${SENSITIVE_AUTH_PARAMS.join('|')})(?:(=)[^&\\s]*|(%3D)(?:(?!%26)[^&\\s])*)`,
   'gi'
 )
 
