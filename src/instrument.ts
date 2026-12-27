@@ -29,7 +29,7 @@ Sentry.init({
 
 if ((process.env['OTEL_EXPORTER_OTLP_ENDPOINT'] ?? '') !== '') {
   const sdk = new NodeSDK({
-    serviceName: process.env['OTEL_SERVICE_NAME'] || 'api.r34.app',
+    serviceName: (process.env['OTEL_SERVICE_NAME'] ?? '') || 'api.r34.app',
     // Timings only: without a span processor the SDK sends no request traces
     spanProcessors: [],
     instrumentations: [getNodeAutoInstrumentations()]
