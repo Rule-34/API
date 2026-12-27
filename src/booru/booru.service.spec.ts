@@ -607,7 +607,7 @@ describe('BooruService', () => {
 
     it('should treat a Cloudflare-mitigated 403 as an edge block for any domain', async () => {
       mockAuthManager.getDomainStats.mockReturnValue({
-        domain: 'gelbooru.com',
+        domain: 'danbooru.donmai.us',
         total: 3,
         available: 3,
         disabled: 0,
@@ -616,13 +616,13 @@ describe('BooruService', () => {
       })
 
       const challenge = new HttpError({
-        message: 'request to https://gelbooru.com/index.php failed, status: 403',
+        message: 'request to https://danbooru.donmai.us/posts.json failed, status: 403',
         statusCode: 403,
-        url: 'https://gelbooru.com/index.php',
+        url: 'https://danbooru.donmai.us/posts.json',
         headers: { 'cf-mitigated': 'challenge' },
         failureKind: 'auth_forbidden'
       })
-      const queries = { ...baseQueries } as booruQueriesDTO
+      const queries = { ...baseQueries, baseEndpoint: 'danbooru.donmai.us' } as booruQueriesDTO
       const operation = jest.fn().mockRejectedValue(challenge)
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
 
@@ -633,14 +633,42 @@ describe('BooruService', () => {
       warn.mockRestore()
     })
 
-    it('should still report a plain gelbooru.com 403 as a credential failure', async () => {
+    it('should keep gelbooru.com keys on a proxy-forwarded 403 block page and stop failover', async () => {
+      mockAuthManager.getDomainStats.mockReturnValue({
+        domain: 'gelbooru.com',
+        total: 20,
+        available: 20,
+        disabled: 0,
+        cooldown: 0,
+        permanentDisabled: 0
+      })
+
+      const blockPage = new HttpError({
+        message: 'request to https://gelbooru.com/index.php failed, status: 403',
+        statusCode: 403,
+        url: 'https://gelbooru.com/index.php',
+        headers: { 'content-type': 'text/html' },
+        failureKind: 'auth_forbidden'
+      })
+      const queries = { ...baseQueries } as booruQueriesDTO
+      const operation = jest.fn().mockRejectedValue(blockPage)
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+      await expect(service.executeWithAuthStrategy(mockParams, queries, operation)).rejects.toBe(blockPage)
+
+      expect(operation).toHaveBeenCalledTimes(1)
+      expect(mockAuthManager.reportAuthFailure).not.toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    it('should still report a gelbooru.com 401 as a credential failure', async () => {
       const queries = { ...baseQueries } as booruQueriesDTO
       const operation = jest.fn().mockImplementation(() => {
         throw new HttpError({
-          message: 'request to https://gelbooru.com/index.php failed, status: 403',
-          statusCode: 403,
+          message: 'request to https://gelbooru.com/index.php failed, status: 401',
+          statusCode: 401,
           url: 'https://gelbooru.com/index.php',
-          failureKind: 'auth_forbidden'
+          failureKind: 'auth_invalid'
         })
       })
 
@@ -651,7 +679,39 @@ describe('BooruService', () => {
       )
 
       expect(mockAuthManager.reportAuthFailure).toHaveBeenCalledWith(
-        expect.objectContaining({ user: 'managed_1', failureKind: 'auth_forbidden' })
+        expect.objectContaining({ user: 'managed_1', failureKind: 'auth_invalid' })
+      )
+    })
+
+    it('should retire a rule34.xxx key the wrapper flags as auth_invalid on HTTP 200 and use the next key', async () => {
+      mockAuthManager.getDomainStats.mockReturnValue({
+        domain: 'rule34.xxx',
+        total: 2,
+        available: 2,
+        disabled: 0,
+        cooldown: 0,
+        permanentDisabled: 0
+      })
+      mockAuthManager.reserveAvailableCredential
+        .mockResolvedValueOnce({ user: 'revoked', password: 'revoked-key' })
+        .mockResolvedValueOnce({ user: 'valid', password: 'valid-key' })
+
+      // rule34.xxx answers a revoked key with HTTP 200 "Missing authentication"
+      const missingAuthentication = new HttpError({
+        message: 'Missing authentication. Go to api.rule34.xxx for more information',
+        statusCode: 200,
+        url: 'https://api.rule34.xxx/index.php?page=dapi',
+        failureKind: 'auth_invalid'
+      })
+      const queries = { ...baseQueries, baseEndpoint: 'rule34.xxx' } as booruQueriesDTO
+      const operation = jest.fn().mockRejectedValueOnce(missingAuthentication).mockResolvedValueOnce('ok')
+
+      await expect(service.executeWithAuthStrategy(mockParams, queries, operation)).resolves.toBe('ok')
+
+      expect(operation).toHaveBeenCalledTimes(2)
+      expect(mockAuthManager.reportAuthFailure).toHaveBeenCalledTimes(1)
+      expect(mockAuthManager.reportAuthFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ user: 'revoked', failureKind: 'auth_invalid' })
       )
     })
 
