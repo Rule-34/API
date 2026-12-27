@@ -2,6 +2,7 @@ import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nes
 import { Reflector } from '@nestjs/core'
 import { Observable } from 'rxjs'
 import { tap } from 'rxjs/operators'
+import { normalizeBooruDomain } from '../constants/booru-auth-provider-policies'
 import { BOORU_CACHE_CONTROL_POLICIES } from '../constants/cache-control-policies'
 import { BOORU_CACHE_POLICY_METADATA_KEY } from '../decorators/booru-cache-policy.decorator'
 import type { BooruHttpRequest } from '../interfaces/booru-http.interface'
@@ -43,6 +44,13 @@ export class BooruCacheControlInterceptor implements NestInterceptor {
         }
 
         response.header('Cache-Control', cachePolicy)
+
+        if (
+          cachePolicy === BOORU_CACHE_CONTROL_POLICIES.POSTS &&
+          normalizeBooruDomain(request.booruAuthContext?.baseEndpoint ?? '') === 'danbooru.donmai.us'
+        ) {
+          response.header('Cloudflare-CDN-Cache-Control', BOORU_CACHE_CONTROL_POLICIES.DANBOORU_POSTS_CLOUDFLARE)
+        }
       })
     )
   }
