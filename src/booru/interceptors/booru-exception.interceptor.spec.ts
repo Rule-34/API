@@ -60,9 +60,10 @@ class TestBooruErrorsController {
   @Get('auth-failure')
   getAuthFailure() {
     const error = new HttpError({
-      message: 'Forbidden for https://www.gelbooru.com/index.php?page=dapi&auth_user=www-gel-user&auth_pass=secret123',
-      statusCode: 403,
-      failureKind: 'auth_forbidden'
+      message:
+        'Unauthorized for https://www.gelbooru.com/index.php?page=dapi&auth_user=www-gel-user&auth_pass=secret123',
+      statusCode: 401,
+      failureKind: 'auth_invalid'
     })
 
     throw error
@@ -98,7 +99,10 @@ class TestBooruErrorsController {
   }
 
   @Get('rule34-edge-block')
-  getRule34EdgeBlock() {
+  getRule34EdgeBlock(@Request() request: TestRequestWithAuthContext) {
+    // Like the real routes, which set the auth context before calling upstream
+    request.booruAuthContext = { baseEndpoint: 'rule34.xxx', source: 'query' }
+
     throw new HttpError({
       message:
         'request to https://api.rule34.xxx/index.php?page=dapi&tags=%3Cscript%3E&user_id=r34-user&api_key=r34-key failed, status: 403',
@@ -121,9 +125,10 @@ class TestBooruErrorsController {
     }
 
     throw new HttpError({
-      message: 'Forbidden for https://www.gelbooru.com/index.php?page=dapi&auth_user=www-gel-user&auth_pass=secret123',
-      statusCode: 403,
-      failureKind: 'auth_forbidden'
+      message:
+        'Unauthorized for https://www.gelbooru.com/index.php?page=dapi&auth_user=www-gel-user&auth_pass=secret123',
+      statusCode: 401,
+      failureKind: 'auth_invalid'
     })
   }
 
@@ -135,9 +140,10 @@ class TestBooruErrorsController {
     }
 
     throw new HttpError({
-      message: 'Forbidden for https://www.gelbooru.com/index.php?page=dapi&auth_user=www-gel-user&auth_pass=secret123',
-      statusCode: 403,
-      failureKind: 'auth_forbidden'
+      message:
+        'Unauthorized for https://www.gelbooru.com/index.php?page=dapi&auth_user=www-gel-user&auth_pass=secret123',
+      statusCode: 401,
+      failureKind: 'auth_invalid'
     })
   }
 
@@ -153,9 +159,10 @@ class TestBooruErrorsController {
     }
 
     throw new HttpError({
-      message: 'Forbidden for https://www.gelbooru.com/index.php?page=dapi&auth_user=www-gel-user&auth_pass=secret123',
-      statusCode: 403,
-      failureKind: 'auth_forbidden'
+      message:
+        'Unauthorized for https://www.gelbooru.com/index.php?page=dapi&auth_user=www-gel-user&auth_pass=secret123',
+      statusCode: 401,
+      failureKind: 'auth_invalid'
     })
   }
 }

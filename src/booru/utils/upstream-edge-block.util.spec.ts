@@ -18,11 +18,18 @@ describe('isUpstreamEdgeBlock', () => {
   })
 
   it('treats a Cloudflare-mitigated 403 as an edge block on any domain', () => {
-    expect(isUpstreamEdgeBlock(forbidden('https://gelbooru.com/index.php', { 'cf-mitigated': 'challenge' }))).toBe(true)
+    expect(isUpstreamEdgeBlock(forbidden('https://danbooru.donmai.us/', { 'cf-mitigated': 'challenge' }))).toBe(true)
   })
 
+  it.each(['https://gelbooru.com/index.php', 'https://www.gelbooru.com/index.php', 'https://GELBOORU.COM/'])(
+    'treats a 403 from %s as an edge block (gelbooru answers a bad key with 401)',
+    (url) => {
+      expect(isUpstreamEdgeBlock(forbidden(url))).toBe(true)
+    }
+  )
+
   it('leaves a plain 403 from other providers to credential handling', () => {
-    expect(isUpstreamEdgeBlock(forbidden('https://gelbooru.com/index.php'), 'https://gelbooru.com')).toBe(false)
+    expect(isUpstreamEdgeBlock(forbidden('https://danbooru.donmai.us/posts.json'), 'danbooru.donmai.us')).toBe(false)
   })
 
   it('ignores lookalike hosts', () => {
