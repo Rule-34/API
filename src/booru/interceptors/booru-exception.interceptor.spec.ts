@@ -1,8 +1,18 @@
 import { Test, TestingModule } from '@nestjs/testing'
 import { ConfigModule } from '@nestjs/config'
-import { Controller, Get, Request, UseInterceptors } from '@nestjs/common'
+import {
+  BadRequestException,
+  CallHandler,
+  Controller,
+  ExecutionContext,
+  Get,
+  HttpException,
+  Request,
+  UseInterceptors
+} from '@nestjs/common'
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify'
 import request from 'supertest'
+import { firstValueFrom, throwError } from 'rxjs'
 import { EmptyDataError, HttpError } from '@alejandroakbal/universal-booru-wrapper'
 import { BooruErrorsInterceptor } from './booru-exception.interceptor'
 import { BooruAuthManagerService } from '../services/booru-auth-manager.service'
@@ -32,6 +42,19 @@ class TestBooruErrorsController {
     throw new EmptyDataError(
       'Request failed for https://gelbooru.com/index.php?page=dapi&user_id=12345&api_key=secret123&limit=10'
     )
+  }
+
+  @Get('client-error')
+  getClientError() {
+    throw new BadRequestException({
+      statusCode: 400,
+      error: 'Bad Request',
+      message: [
+        'Invalid URL https://gelbooru.com/index.php?api_key=fixture-key&user_id=fixture-id',
+        'Invalid auth_user=fixture-user and auth_pass=fixture-pass'
+      ],
+      details: { source: 'query', hint: 'Check token=fixture-token' }
+    })
   }
 
   @Get('auth-failure')
@@ -72,6 +95,18 @@ class TestBooruErrorsController {
       'cooldown_exhausted',
       25
     )
+  }
+
+  @Get('rule34-edge-block')
+  getRule34EdgeBlock() {
+    throw new HttpError({
+      message:
+        'request to https://api.rule34.xxx/index.php?page=dapi&tags=%3Cscript%3E&user_id=r34-user&api_key=r34-key failed, status: 403',
+      statusCode: 403,
+      url: 'https://api.rule34.xxx/index.php?page=dapi&tags=%3Cscript%3E&user_id=r34-user&api_key=r34-key',
+      headers: { server: 'cloudflare', 'content-type': 'text/html' },
+      failureKind: 'auth_forbidden'
+    })
   }
 
   @Get('managed-auth-failure')
@@ -133,7 +168,8 @@ describe('BooruErrorsInterceptor', () => {
 
   beforeEach(async () => {
     process.env['BOORU_AUTH_CONFIG'] = JSON.stringify({
-      'www.gelbooru.com': [{ user: 'www-gel-user', password: 'www-gel-pass' }]
+      'www.gelbooru.com': [{ user: 'www-gel-user', password: 'www-gel-pass' }],
+      'rule34.xxx': [{ user: 'r34-user', password: 'r34-key' }]
     })
 
     const module: TestingModule = await Test.createTestingModule({
@@ -172,6 +208,47 @@ describe('BooruErrorsInterceptor', () => {
     expect(body).toContain('limit=10')
     expect(body).not.toContain('12345')
     expect(body).not.toContain('secret123')
+  })
+
+  it('preserves an HttpException status and body while sanitizing validation messages', async () => {
+    const response = await request(app.getHttpServer()).get('/test-booru-errors/client-error')
+    const body = JSON.stringify(response.body)
+
+    expect(response.status).toBe(400)
+    expect(response.body).toEqual({
+      statusCode: 400,
+      error: 'Bad Request',
+      message: [
+        'Invalid URL https://gelbooru.com/index.php?api_key=REDACTED&user_id=REDACTED',
+        'Invalid auth_user=REDACTED and auth_pass=REDACTED'
+      ],
+      details: { source: 'query', hint: 'Check token=REDACTED' }
+    })
+    expect(body).not.toContain('fixture-')
+    expect(response.headers['cache-control']).toBe('no-store, no-cache, must-revalidate')
+  })
+
+  it('preserves an HttpException string body and sanitizes its stack', async () => {
+    const error = new HttpException('Invalid https://gelbooru.com/?auth_pass=fixture-pass', 422)
+    error.stack = 'HttpException: Invalid auth_user=fixture-user https://gelbooru.com/?api_key=fixture-key'
+
+    const context = {
+      switchToHttp: () => ({ getResponse: () => ({ header: jest.fn() }) })
+    } as unknown as ExecutionContext
+    const next: CallHandler = { handle: () => throwError(() => error) }
+    const interceptor = app.get(BooruErrorsInterceptor)
+    const interceptedError: unknown = await firstValueFrom(interceptor.intercept(context, next)).catch(
+      (caught: unknown) => caught
+    )
+
+    expect(interceptedError).toBeInstanceOf(HttpException)
+    const preserved = interceptedError as HttpException
+    expect(preserved.getStatus()).toBe(422)
+    expect(preserved.getResponse()).toBe('Invalid https://gelbooru.com/?auth_pass=REDACTED')
+    expect(preserved.message).toBe('Invalid https://gelbooru.com/?auth_pass=REDACTED')
+    expect(preserved.stack).toContain('auth_user=REDACTED')
+    expect(preserved.stack).toContain('api_key=REDACTED')
+    expect(preserved.stack).not.toContain('fixture-')
   })
 
   it('should report auth failures with preserved www subdomains from a real request', async () => {
@@ -219,6 +296,29 @@ describe('BooruErrorsInterceptor', () => {
           credential.state === 'cooldown'
       )
     ).toBe(true)
+  })
+
+  it('should map a rule34.xxx edge 403 to 502 without disabling the credential', async () => {
+    const response = await request(app.getHttpServer()).get('/test-booru-errors/rule34-edge-block').query({
+      baseEndpoint: 'rule34.xxx',
+      auth_user: 'r34-user',
+      auth_pass: 'r34-key'
+    })
+    const body = JSON.stringify(response.body)
+
+    expect(response.status).toBe(502)
+    expect(response.body).toMatchObject({
+      statusCode: 502,
+      error: 'Bad Gateway',
+      upstreamStatusCode: 403,
+      reason: 'upstream_edge_block',
+      message: 'Upstream provider edge blocked this request (HTTP 403)'
+    })
+    expect(authManager.getDisabledCredentials()).toEqual([])
+    expect(authManager.getDomainStats('rule34.xxx').available).toBe(1)
+    expect(body).not.toContain('r34-user')
+    expect(body).not.toContain('r34-key')
+    expect(body).not.toContain('api.rule34.xxx')
   })
 
   it('should report auth failures when baseEndpoint protocol casing is uppercase', async () => {

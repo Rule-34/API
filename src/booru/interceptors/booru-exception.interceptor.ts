@@ -19,6 +19,7 @@ import { BOORU_CACHE_CONTROL_POLICIES } from '../constants/cache-control-policie
 import { SENSITIVE_AUTH_PARAMS } from '../constants/sensitive-auth-params'
 import { ManagedCredentialPoolUnavailableError } from '../booru.service'
 import type { BooruHttpRequest } from '../interfaces/booru-http.interface'
+import { isUpstreamEdgeBlock } from '../utils/upstream-edge-block.util'
 
 interface HeaderResponse {
   header(name: string, value: string): void
@@ -83,6 +84,23 @@ export class BooruErrorsInterceptor implements NestInterceptor {
         }
 
         if (error instanceof HttpError) {
+          if (isUpstreamEdgeBlock(error, this.getRequestBaseEndpoint(context))) {
+            return throwError(
+              () =>
+                new HttpException(
+                  {
+                    statusCode: HttpStatus.BAD_GATEWAY,
+                    error: 'Bad Gateway',
+                    // Fixed text: the upstream message can carry a proxied URL whose nested query holds credentials.
+                    message: 'Upstream provider edge blocked this request (HTTP 403)',
+                    upstreamStatusCode: HttpStatus.FORBIDDEN,
+                    reason: 'upstream_edge_block'
+                  },
+                  HttpStatus.BAD_GATEWAY
+                )
+            )
+          }
+
           // Check if this is an auth-related HTTP error
           if (this.isCredentialFailure(error)) {
             return throwError(() => new UnauthorizedException(undefined, sanitizedMessage))
@@ -112,6 +130,18 @@ export class BooruErrorsInterceptor implements NestInterceptor {
           return throwError(() => new ServiceUnavailableException(undefined, sanitizedMessage))
         }
 
+        if (error instanceof HttpException) {
+          const sanitizedResponse = this.sanitizeResponseValue(error.getResponse()) as string | object
+          const sanitizedError = new HttpException(sanitizedResponse, error.getStatus())
+          sanitizedError.name = error.name
+
+          if (error.stack !== undefined && error.stack !== '') {
+            sanitizedError.stack = this.sanitizeErrorMessage(error.stack)
+          }
+
+          return throwError(() => sanitizedError)
+        }
+
         // For unknown errors, also sanitize the message
         const sanitizedError = new Error(sanitizedMessage)
 
@@ -129,7 +159,7 @@ export class BooruErrorsInterceptor implements NestInterceptor {
   }
 
   /**
-   * Sanitizes error messages by removing sensitive authentication parameters from URLs
+   * Sanitizes authentication parameters in URLs and standalone key=value tokens
    */
   private sanitizeErrorMessage(message: string): string {
     if (!message) {
@@ -138,7 +168,31 @@ export class BooruErrorsInterceptor implements NestInterceptor {
 
     const urlPattern = /https?:\/\/[^\s]+/gi
 
-    return message.replace(urlPattern, (url) => this.sanitizeUrl(url))
+    let sanitizedMessage = message.replace(urlPattern, (url) => this.sanitizeUrl(url))
+
+    for (const key of this.sensitiveParams) {
+      const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const pattern = new RegExp(`(^|[^a-zA-Z0-9_])(${escapedKey}=)[^\\s&#]*`, 'gi')
+      sanitizedMessage = sanitizedMessage.replace(pattern, '$1$2REDACTED')
+    }
+
+    return sanitizedMessage
+  }
+
+  private sanitizeResponseValue(value: unknown): unknown {
+    if (typeof value === 'string') {
+      return this.sanitizeErrorMessage(value)
+    }
+
+    if (Array.isArray(value)) {
+      return value.map((item) => this.sanitizeResponseValue(item))
+    }
+
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this.sanitizeResponseValue(item)]))
+    }
+
+    return value
   }
 
   /**
@@ -173,8 +227,18 @@ export class BooruErrorsInterceptor implements NestInterceptor {
     return sanitizedUrl
   }
 
+  private getRequestBaseEndpoint(context: ExecutionContext): string | undefined {
+    const request = context.switchToHttp().getRequest<BooruHttpRequest | undefined>()
+
+    return request?.booruAuthContext?.baseEndpoint ?? request?.query?.baseEndpoint ?? request?.body?.baseEndpoint
+  }
+
   private checkForAuthFailure(error: unknown, context: ExecutionContext): void {
     if (!this.isCredentialFailure(error) && !this.isRateLimitError(error)) {
+      return
+    }
+
+    if (isUpstreamEdgeBlock(error, this.getRequestBaseEndpoint(context))) {
       return
     }
 
