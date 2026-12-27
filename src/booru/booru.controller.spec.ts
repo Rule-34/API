@@ -13,7 +13,7 @@ import { createAppValidationPipe } from '../common/validation'
 import { ResponseDto } from '../lib/dto/response.dto'
 import { Reflector } from '@nestjs/core'
 import type { BooruTypes } from '@alejandroakbal/universal-booru-wrapper'
-import { EmptyDataError } from '@alejandroakbal/universal-booru-wrapper'
+import { EmptyDataError, HttpError } from '@alejandroakbal/universal-booru-wrapper'
 
 interface MockBooruService {
   buildApiClass: jest.MockedFunction<BooruService['buildApiClass']>
@@ -314,6 +314,84 @@ describe('BooruController', () => {
 
       expect(res.status).toBe(200)
       expect(res.headers['cache-control']).toBe('private, no-store')
+    })
+  })
+
+  describe('Cloudflare-CDN-Cache-Control for danbooru.donmai.us posts', () => {
+    const postsHeader = 'public, max-age=300, s-maxage=14400, stale-while-revalidate=3600, stale-if-error=0'
+    const cdnHeader = 'max-age=14400, stale-if-error=604800'
+    const danbooru = { baseEndpoint: 'danbooru.donmai.us' }
+
+    function getPosts(query: Record<string, string>) {
+      return request(app.getHttpServer()).get('/booru/danbooru2/posts').query(query)
+    }
+
+    it.each([
+      { name: 'a list', baseEndpoint: 'danbooru.donmai.us', result: () => Promise.resolve([]) },
+      { name: 'an upper case host', baseEndpoint: 'DANBOORU.Donmai.US', result: () => Promise.resolve([]) },
+      { name: 'an empty list', baseEndpoint: 'danbooru.donmai.us', result: () => Promise.reject(new EmptyDataError()) }
+    ])('is sent with $name', async ({ baseEndpoint, result }) => {
+      mockBooruService.executeWithAuthStrategy = createExecuteWithAuthStrategyMock(
+        { getPosts: jest.fn(result) },
+        { source: 'env' }
+      )
+
+      const res = await getPosts({ baseEndpoint })
+
+      expect(res.status).toBe(200)
+      expect(res.headers['cache-control']).toBe(postsHeader)
+      expect(res.headers['cloudflare-cdn-cache-control']).toBe(cdnHeader)
+    })
+
+    it.each<{ name: string; query: Record<string, string>; source: ResolvedAuthCredentials['source'] }>([
+      { name: 'auth_user', query: { auth_user: 'u' }, source: 'none' },
+      { name: 'auth_pass', query: { auth_pass: 'p' }, source: 'none' },
+      { name: 'query credentials', query: { auth_user: 'u', auth_pass: 'p' }, source: 'query' }
+    ])('is not sent on a private answer with $name', async ({ query, source }) => {
+      mockBooruService.executeWithAuthStrategy = createExecuteWithAuthStrategyMock(
+        { getPosts: jest.fn().mockResolvedValue([]) },
+        { source }
+      )
+
+      const res = await getPosts({ ...danbooru, ...query })
+
+      expect(res.status).toBe(200)
+      expect(res.headers['cache-control']).toBe('private, no-store')
+      expect(res.headers).not.toHaveProperty('cloudflare-cdn-cache-control')
+    })
+
+    it('is not sent when the source answers 429', async () => {
+      const refusal = new HttpError({ statusCode: 429, url: 'https://danbooru.donmai.us/posts.json' })
+      mockBooruService.executeWithAuthStrategy = createExecuteWithAuthStrategyMock(
+        { getPosts: jest.fn().mockRejectedValue(refusal) },
+        { source: 'none' }
+      )
+
+      const res = await getPosts(danbooru)
+
+      expect(res.status).toBe(502)
+      expect(res.body).toMatchObject({ statusCode: 502, error: 'Bad Gateway' })
+      expect(res.headers['cache-control']).toBe('no-store, no-cache, must-revalidate')
+      expect(res.headers).not.toHaveProperty('cloudflare-cdn-cache-control')
+    })
+
+    it.each([
+      { name: 'random posts', path: 'danbooru2/random-posts', query: danbooru },
+      { name: 'a single post', path: 'danbooru2/single-post', query: danbooru },
+      { name: 'tags', path: 'danbooru2/tags', query: { ...danbooru, tag: 'test' } },
+      { name: 'gelbooru.com posts', path: 'gelbooru/posts', query: { baseEndpoint: 'gelbooru.com' } },
+      { name: 'e621.net posts', path: 'e621.net/posts', query: { baseEndpoint: 'e621.net' } },
+      {
+        name: 'a look-alike host',
+        path: 'danbooru2/posts',
+        query: { baseEndpoint: 'danbooru.donmai.us.example.com' }
+      },
+      { name: 'a subdomain', path: 'danbooru2/posts', query: { baseEndpoint: 'test.danbooru.donmai.us' } }
+    ])('is not sent with $name', async ({ path, query }) => {
+      const res = await request(app.getHttpServer()).get(`/booru/${path}`).query(query)
+
+      expect(res.status).toBe(200)
+      expect(res.headers).not.toHaveProperty('cloudflare-cdn-cache-control')
     })
   })
 })
