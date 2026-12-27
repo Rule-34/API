@@ -1,6 +1,8 @@
 import { spawn } from 'child_process'
 import { createServer } from 'http'
-import type { AddressInfo } from 'net'
+import { connect, type AddressInfo } from 'net'
+import { setTimeout } from 'timers/promises'
+import { gunzipSync } from 'zlib'
 
 // Instrumentation hooks Node's module loader, which Jest replaces, so the app runs in a real Node process.
 // It sends itself one request over a plain socket and passes the query on to the called site.
@@ -64,3 +66,86 @@ it('sends timings without request traces, private values or tracking headers', a
   expect(calls.map(({ url }) => url)).toEqual(Array(2).fill('/posts?api_key=FAKEKEY&tags=FAKETERM'))
   expect(calls.map(({ headers }) => headers).join()).not.toMatch(/sentry-trace|baggage|traceparent/)
 }, 30_000)
+
+it('sends crash reports without cookies or login fields', async () => {
+  // One server is both the Sentry receiver (/api/...) and, through CONNECT, the image site the app calls
+  let receive: (report: string) => void
+  const reported = new Promise<string>((resolve) => (receive = resolve))
+  const calls: string[] = []
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks)
+      const text = (req.headers['content-encoding'] === 'gzip' ? gunzipSync(body) : body).toString()
+      if (req.url?.startsWith('/api/') !== true) calls.push(String(req.url))
+      else if (text.includes('"type":"event"')) receive(text)
+      res.end('{}')
+    })
+  })
+  server.on('connect', (_req, client) => {
+    const tunnel = connect((server.address() as AddressInfo).port, '127.0.0.1', () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      tunnel.pipe(client).pipe(tunnel)
+    })
+  })
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  const port = (server.address() as AddressInfo).port
+  const appPort = await new Promise<number>((resolve) => {
+    const probe = createServer().listen(0, () => {
+      const free = (probe.address() as AddressInfo).port
+      probe.close(() => {
+        resolve(free)
+      })
+    })
+  })
+
+  const child = spawn(process.execPath, ['-r', 'ts-node/register/transpile-only', 'src/main.ts'], {
+    env: {
+      DOTENV_CONFIG_PATH: '/dev/null',
+      PORT: String(appPort),
+      WEB_CONCURRENCY: '1',
+      SENTRY_ENABLED: 'true',
+      SENTRY_DSN: `http://key@127.0.0.1:${port}/1`,
+      BOORU_FORWARD_PROXY_CONFIG: JSON.stringify({ 'images.example.com': `http://127.0.0.1:${port}` })
+    },
+    stdio: ['ignore', 'ignore', 'inherit'],
+    // The app never exits by itself, so stop it even when the report never arrives
+    timeout: 50_000
+  })
+
+  // The image site answers with an empty object, which crashes the request after the outgoing call
+  const query = new URLSearchParams({
+    baseEndpoint: 'images.example.com',
+    httpScheme: 'http',
+    postsEndpoint: '/posts.json?user_id=SECRET1&login=SECRET2&pass_hash=SECRET3&password_hash=SECRET4&api_key=SECRET5',
+    auth_user: 'SECRET6',
+    // An encoded "&" is part of the password, so the text after it must go too
+    auth_pass: 'SECRET7&SECRET8',
+    tags: 'FAKETAG',
+    limit: '7'
+  })
+  let response: Response | undefined
+  while (!response) {
+    response = await fetch(`http://127.0.0.1:${appPort}/booru/danbooru2/posts?${query.toString()}`, {
+      headers: { Cookie: 'session=SECRET9; theme=SECRET10' }
+    }).catch(async () => {
+      // Refused until the app listens
+      await setTimeout(200)
+      return undefined
+    })
+  }
+  const report = await reported
+  child.kill()
+  server.closeAllConnections()
+  server.close()
+
+  expect(response.status).toBe(500)
+  expect(calls.join()).toContain('SECRET1')
+  expect(report).not.toContain('SECRET')
+  for (const kept of ['FAKETAG', 'limit=7', 'baseEndpoint=images.example.com', '"type":"Error"', '"frames"']) {
+    expect(report).toContain(kept)
+  }
+}, 60_000)
