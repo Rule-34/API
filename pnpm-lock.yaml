@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@alejandroakbal/universal-booru-wrapper':
-        specifier: ^0.15.31
-        version: 0.15.31
+        specifier: ^0.15.32
+        version: 0.15.32
       '@fastify/helmet':
         specifier: ^13.0.2
         version: 13.0.2
@@ -132,8 +132,8 @@ importers:
 
 packages:
 
-  '@alejandroakbal/universal-booru-wrapper@0.15.31':
-    resolution: {integrity: sha512-eTSjP5QI72s4WACNOh7rNrlkmUSPwoIeZdRi6exSRnVi2XlvaoVpIA9i4yF6kDtfhJrvgYf3IPvWhLlDZSlInQ==, tarball: https://npm.pkg.github.com/download/@AlejandroAkbal/universal-booru-wrapper/0.15.31/e5310740f3e18abfd5ceb389a34b93553a2b4a05}
+  '@alejandroakbal/universal-booru-wrapper@0.15.32':
+    resolution: {integrity: sha512-ml0KFkGXMub/xDHiyA+W5OnBFdKFcAw/vn3EzP/sdHtMkHSjnXI+SmqE86ApCgPeTEb44TrCMjBayD5m3JMNfA==, tarball: https://npm.pkg.github.com/download/@AlejandroAkbal/universal-booru-wrapper/0.15.32/15fea7323bf34bbf2f5b7890265bb8226a921ed7}
     engines: {node: 16.x}
 
   '@ampproject/remapping@2.3.0':
@@ -4170,7 +4170,7 @@ packages:
 
 snapshots:
 
-  '@alejandroakbal/universal-booru-wrapper@0.15.31':
+  '@alejandroakbal/universal-booru-wrapper@0.15.32':
     dependencies:
       camaro: 6.7.3
       debug: 4.4.3
