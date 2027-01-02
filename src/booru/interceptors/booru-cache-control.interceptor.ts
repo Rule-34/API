@@ -29,7 +29,7 @@ export class BooruCacheControlInterceptor implements NestInterceptor {
     // Only write success-path policies here. Thrown responses are left to
     // BooruErrorsInterceptor so strict error headers are not replaced later.
     return next.handle().pipe(
-      tap(() => {
+      tap((result) => {
         if (!response || typeof response.header !== 'function') {
           return
         }
@@ -42,12 +42,26 @@ export class BooruCacheControlInterceptor implements NestInterceptor {
           return
         }
 
-        response.header('Cache-Control', cachePolicy)
+        const responsePolicy =
+          cachePolicy === BOORU_CACHE_CONTROL_POLICIES.POSTS && this.hasEmptyResponseData(result)
+            ? BOORU_CACHE_CONTROL_POLICIES.ERROR
+            : cachePolicy
+
+        response.header('Cache-Control', responsePolicy)
       })
     )
   }
 
   private hasAuthQueryParams(request: BooruHttpRequest): boolean {
     return request.query?.auth_user !== undefined || request.query?.auth_pass !== undefined
+  }
+
+  private hasEmptyResponseData(response: unknown): boolean {
+    if (typeof response !== 'object' || response === null) {
+      return false
+    }
+
+    const data = (response as { data?: unknown }).data
+    return Array.isArray(data) && data.length === 0
   }
 }
