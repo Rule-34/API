@@ -10,7 +10,6 @@ import { BooruCacheControlInterceptor } from './interceptors/booru-cache-control
 import { BooruErrorsInterceptor } from './interceptors/booru-exception.interceptor'
 import { BooruAuthManagerService } from './services/booru-auth-manager.service'
 import { createAppValidationPipe } from '../common/validation'
-import { ResponseDto } from '../lib/dto/response.dto'
 import { Reflector } from '@nestjs/core'
 import type { BooruTypes } from '@alejandroakbal/universal-booru-wrapper'
 import { EmptyDataError } from '@alejandroakbal/universal-booru-wrapper'
@@ -21,6 +20,13 @@ interface MockBooruService {
 }
 
 type MockApi = Partial<Pick<BooruTypes, 'getPosts' | 'getRandomPosts' | 'getSinglePost' | 'getTags'>>
+
+interface PostResponseBody {
+  data: unknown[]
+  meta: {
+    items_count: number
+  }
+}
 
 function createExecuteWithAuthStrategyMock(
   api: MockApi,
@@ -54,26 +60,6 @@ describe('BooruController', () => {
         { source: 'none' }
       )
     }
-
-    jest.spyOn(ResponseDto, 'createFromController').mockReturnValue(
-      new ResponseDto(
-        [],
-        {
-          items_count: 0,
-          total_items: null,
-          current_page: 0,
-          total_pages: null,
-          items_per_page: 0
-        },
-        {
-          self: null,
-          first: null,
-          last: null,
-          prev: null,
-          next: null
-        }
-      )
-    )
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [BooruController],
@@ -150,11 +136,17 @@ describe('BooruController', () => {
 
   describe('Cache-Control headers', () => {
     it('posts endpoint returns public cache header', async () => {
+      mockBooruService.executeWithAuthStrategy = createExecuteWithAuthStrategyMock(
+        { getPosts: jest.fn().mockResolvedValue([{ id: 1 }]) },
+        { source: 'none' }
+      )
+
       const res = await request(app.getHttpServer())
         .get('/booru/gelbooru/posts')
         .query({ baseEndpoint: 'gelbooru.com' })
 
       expect(res.status).toBe(200)
+      expect((res.body as PostResponseBody).data).toEqual([{ id: 1 }])
       expect(res.headers['cache-control']).toBe(
         'public, max-age=300, s-maxage=14400, stale-while-revalidate=3600, stale-if-error=0'
       )
@@ -193,7 +185,7 @@ describe('BooruController', () => {
 
     it('posts endpoint with auth returns private, no-store', async () => {
       mockBooruService.executeWithAuthStrategy = createExecuteWithAuthStrategyMock(
-        { getPosts: jest.fn().mockResolvedValue([]) },
+        { getPosts: jest.fn().mockResolvedValue([{ id: 1 }]) },
         { source: 'query', selectedCredential: { user: 'u', password: 'p' } }
       )
 
@@ -205,9 +197,23 @@ describe('BooruController', () => {
       expect(res.headers['cache-control']).toBe('private, no-store')
     })
 
+    it('posts endpoint with query auth context returns private, no-store', async () => {
+      mockBooruService.executeWithAuthStrategy = createExecuteWithAuthStrategyMock(
+        { getPosts: jest.fn().mockResolvedValue([{ id: 1 }]) },
+        { source: 'query', selectedCredential: { user: 'u', password: 'p' } }
+      )
+
+      const res = await request(app.getHttpServer())
+        .get('/booru/gelbooru/posts')
+        .query({ baseEndpoint: 'gelbooru.com' })
+
+      expect(res.status).toBe(200)
+      expect(res.headers['cache-control']).toBe('private, no-store')
+    })
+
     it('posts endpoint with env auth keeps the public cache header', async () => {
       mockBooruService.executeWithAuthStrategy = createExecuteWithAuthStrategyMock(
-        { getPosts: jest.fn().mockResolvedValue([]) },
+        { getPosts: jest.fn().mockResolvedValue([{ id: 1 }]) },
         { source: 'env', selectedCredential: { user: 'u', password: 'p' } }
       )
 
@@ -227,10 +233,11 @@ describe('BooruController', () => {
         .query({ baseEndpoint: 'gelbooru.com', auth_user: 'u' })
 
       expect(res.status).toBe(200)
+      expect((res.body as PostResponseBody).data).toEqual([])
       expect(res.headers['cache-control']).toBe('private, no-store')
     })
 
-    it('posts endpoint keeps the public cache header for legitimate empty results', async () => {
+    it('posts endpoint sends no-store for EmptyDataError empty results', async () => {
       mockBooruService.executeWithAuthStrategy = createExecuteWithAuthStrategyMock(
         { getPosts: jest.fn().mockRejectedValue(new EmptyDataError()) },
         { source: 'none' }
@@ -241,9 +248,39 @@ describe('BooruController', () => {
         .query({ baseEndpoint: 'gelbooru.com' })
 
       expect(res.status).toBe(200)
-      expect(res.headers['cache-control']).toBe(
-        'public, max-age=300, s-maxage=14400, stale-while-revalidate=3600, stale-if-error=0'
+      expect((res.body as PostResponseBody).data).toEqual([])
+      expect((res.body as PostResponseBody).meta.items_count).toBe(0)
+      expect(res.headers['cache-control']).toBe('no-store, no-cache, must-revalidate')
+    })
+
+    it('posts endpoint sends no-store for direct empty results', async () => {
+      mockBooruService.executeWithAuthStrategy = createExecuteWithAuthStrategyMock(
+        { getPosts: jest.fn().mockResolvedValue([]) },
+        { source: 'none' }
       )
+
+      const res = await request(app.getHttpServer())
+        .get('/booru/gelbooru/posts')
+        .query({ baseEndpoint: 'gelbooru.com' })
+
+      expect(res.status).toBe(200)
+      expect((res.body as PostResponseBody).data).toEqual([])
+      expect(res.headers['cache-control']).toBe('no-store, no-cache, must-revalidate')
+    })
+
+    it('posts endpoint with env auth sends no-store for empty results', async () => {
+      mockBooruService.executeWithAuthStrategy = createExecuteWithAuthStrategyMock(
+        { getPosts: jest.fn().mockResolvedValue([]) },
+        { source: 'env', selectedCredential: { user: 'u', password: 'p' } }
+      )
+
+      const res = await request(app.getHttpServer())
+        .get('/booru/gelbooru/posts')
+        .query({ baseEndpoint: 'gelbooru.com' })
+
+      expect(res.status).toBe(200)
+      expect((res.body as PostResponseBody).data).toEqual([])
+      expect(res.headers['cache-control']).toBe('no-store, no-cache, must-revalidate')
     })
 
     it('posts endpoint with auth keeps empty results private and non-cacheable', async () => {
@@ -257,6 +294,7 @@ describe('BooruController', () => {
         .query({ baseEndpoint: 'gelbooru.com', auth_user: 'u', auth_pass: 'p' })
 
       expect(res.status).toBe(200)
+      expect((res.body as PostResponseBody).data).toEqual([])
       expect(res.headers['cache-control']).toBe('private, no-store')
     })
 
